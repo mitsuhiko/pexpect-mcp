@@ -1,35 +1,32 @@
-# pexpect-mcp
+# native-firmware-debugger
 
-An [MCP](https://modelcontextprotocol.io/) (Model Context Protocol) server that
-provides remote pexpect session control for debugging and process interaction.
+An MCP server for debugging native-compiled firmware binaries with lldb and RPC communication.
 
 ## Overview
 
-This MCP server enables AI assistants to execute Python code with pexpect
-functionality, allowing for interactive debugging sessions with tools like
-LLDB, GDB, and other command-line utilities that require programmatic
-interaction.
-
-In some sense this is less of a pexpect MCP as one that is just maintaining
-a stateful Python session.
+This MCP server enables AI assistants to:
+- Spawn native firmware binaries and communicate via JSON-RPC
+- Use lldb to set breakpoints and debug firmware code
+- Access pre-built RPC utilities without writing transport code
 
 ## Installation
 
 ```bash
-uv tool install git+https://github.com/mitsuhiko/pexpect-mcp
+cd controller/agents/native-firmware-debugger
+uv tool install .
 ```
 
 ## Usage
 
 ### As an MCP Server
 
-Add to your Claude Code configuration:
+Add to your Claude Code configuration (`.mcp.json`):
 
 ```json
 {
   "mcpServers": {
-    "pexpect": {
-      "command": "pexpect-mcp"
+    "firmware-debugger": {
+      "command": "native-firmware-debugger"
     }
   }
 }
@@ -39,49 +36,45 @@ Add to your Claude Code configuration:
 
 The server provides a single tool: `pexpect_tool`
 
-**Parameters:**
-- `code` (string): Python code to execute with pexpect support
-- `timeout` (optional int): Timeout in seconds (default: 30)
+**Pre-imported utilities:**
+- `spawn_firmware(path)` - Spawn a firmware binary
+- `rpc_call(child, method, params)` - Send RPC and get result
+- `get_pid(child)` - Get PID for lldb attach
+- `PUMP_BINARY`, `XY_BINARY`, etc. - Paths to firmware binaries
 
-**Example Usage:**
+**Example - Send RPC:**
 
 ```python
-# Start a debugging session
-child = pexpect.spawn('lldb ./my-program')
-child.expect('(lldb)')
-
-# Run the program
-child.sendline('run')
-child.expect('(lldb)')
-print(child.before.decode())
-
-# Get backtrace
-child.sendline('bt')
-child.expect('(lldb)')
-print(child.before.decode())
+child = spawn_firmware(str(XY_BINARY))
+result = rpc_call(child, "ping")
+print(result)  # {'result': 'pong', ...}
+child.terminate()
 ```
 
-## Demo
+**Example - Debug with lldb:**
 
-The repository includes a demo with a buggy C program (`demo-buggy.c`) that can
-be debugged using LLDB through the pexpect interface. This demonstrates the
-server's capability for interactive debugging sessions.
+```python
+# Spawn firmware
+child = spawn_firmware(str(XY_BINARY))
+pid = get_pid(child)
 
-```
-The program `./demo-buggy` crashes when executed. Use LLDB to:
+# Attach lldb in separate session
+lldb = pexpect.spawn(f'lldb -p {pid}')
+lldb.expect('\\(lldb\\)')
+lldb.sendline('b handle_rpc_message')
+lldb.expect('\\(lldb\\)')
+lldb.sendline('c')
 
-- Start the program under the debugger
-- Identify where and why it crashes
-- Examine variables, memory, and call stack
-- Report the root cause of the crash
+# Send RPC to trigger breakpoint
+send_rpc(child, "ping")
+
+# Examine in lldb
+lldb.expect('\\(lldb\\)')
+lldb.sendline('bt')
 ```
 
 ## Requirements
 
-- Python ≥ 3.12.1
-- pexpect ≥ 4.9.0
-- mcp ≥ 1.13.0
-
-## License
-
-See LICENSE file for details.
+- Python >= 3.12.1
+- pexpect >= 4.9.0
+- mcp >= 1.13.0

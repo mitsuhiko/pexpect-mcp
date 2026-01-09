@@ -1,7 +1,7 @@
 [project]
-name = "pexpect-mcp"
+name = "native-firmware-debugger"
 version = "0.1.0"
-description = "MCP server for remote pexpect session control"
+description = "MCP server for debugging native firmware binaries with lldb and RPC"
 readme = "README.md"
 requires-python = ">=3.12.1"
 dependencies = [
@@ -10,4 +10,8 @@ dependencies = [
 ]
 
 [project.scripts]
-pexpect-mcp = "pexpect_mcp.server:main"
+native-firmware-debugger = "native_firmware_debugger.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

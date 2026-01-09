@@ -1,9 +1,9 @@
 {
   "mcpServers": {
-    "pexpect": {
+    "firmware-debugger": {
       "type": "stdio",
-      "command": "/Users/mitsuhiko/.cargo/bin/uv",
-      "args": ["run", "pexpect-mcp"],
+      "command": "uv",
+      "args": ["run", "--directory", "controller/agents/native-firmware-debugger", "native-firmware-debugger"],
       "env": {}
     }
   }
