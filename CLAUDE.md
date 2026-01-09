@@ -2,100 +2,120 @@
 
 MCP server for debugging native-compiled firmware binaries using lldb and RPC communication.
 
-## Available Utilities
+## How It Works / Gotchas
 
-When using `pexpect_tool`, these are pre-imported:
+### Why subprocess for firmware, pexpect for lldb
 
-### RPC Functions
-- `spawn_firmware(path)` - Spawn a firmware binary, returns pexpect child
-- `rpc_call(child, method, params)` - Send RPC and wait for result
-- `send_rpc(child, method, params, msg_id)` - Send RPC request
-- `read_rpc_responses(child, timeout)` - Read and parse responses
-- `get_pid(child)` - Get PID for lldb attach
+The firmware binaries expect raw stdin/stdout pipes for the framed JSON-RPC protocol. Using `pexpect.spawn()` creates a pseudo-terminal (pty) which adds terminal handling that breaks the binary protocol. So we use `subprocess.Popen()` with pipes for firmware RPC.
 
-### Low-level Framing
-- `frame_with_crc(payload)` - Frame a JSON string
-- `parse_frames(data)` - Parse framed bytes
+However, lldb is an interactive debugger that needs terminal-like interaction, so we use `pexpect.spawn()` for lldb.
 
-### Binary Paths
-- `PUMP_BINARY`, `PIPETTE_BINARY`, `XY_BINARY`, `GRIPPER_BINARY`
+### Buffer draining after lldb attach
 
-## Workflow: RPC Communication
+When lldb attaches to a process (`lldb -p <pid>`), it loads symbols and prints tons of output like:
+```
+Locating external symbol file: libsystem_kernel.dylib...
+Parsing symbol table: libsystem_kernel.dylib...
+```
+
+This output contains multiple `(lldb)` prompts. If you don't drain this buffer, subsequent `expect(r'\(lldb\)')` calls match stale prompts and return garbage. The `DebugSession._drain_buffer()` method handles this by reading until no more prompts appear.
+
+### The cont() + sleep pattern
+
+When you call `dbg.cont()`, lldb sends `c` to resume the process. But the process might not be fully running yet when the function returns. If you immediately send an RPC, it might not get processed.
+
+Pattern that works:
+```python
+dbg.cont()
+time.sleep(0.2)  # Let process actually resume
+result = dbg.rpc("ping")
+```
+
+### Process stops on lldb attach
+
+When lldb attaches to a running process, it sends SIGSTOP which halts execution. You must call `dbg.cont()` after attach before the firmware will process any RPC messages.
+
+### Breakpoints on frequently-called functions
+
+If you set a breakpoint on `loop()` (called continuously), the process will stop immediately after every `cont()`. This is useful for stepping through, but means RPC won't complete until you continue past the breakpoint.
+
+## Quick Start
 
 ```python
-# Spawn firmware and send RPC
+# Simple RPC without debugging
 child = spawn_firmware(str(XY_BINARY))
 result = rpc_call(child, "ping")
-print(result)  # {'jsonrpc': '2.0', 'result': 'pong', 'id': 1}
-child.terminate()
+print(result)  # {'result': 'pong', 'id': 1}
+child.kill()
 ```
 
-## Workflow: Debugging with lldb
-
-1. Spawn the firmware binary
-2. Get its PID
-3. In a separate lldb session, attach to the process
-4. Send RPC commands to trigger the code path you want to debug
-
 ```python
-# Step 1: Spawn firmware
-child = spawn_firmware(str(XY_BINARY))
-pid = get_pid(child)
-print(f"PID: {pid}")
-print(f"Attach with: lldb -p {pid}")
+# Full debug session
+dbg = DebugSession(XY_BINARY)
+dbg.cont()  # Resume from initial stop
 
-# Step 2: In another terminal/session, run:
-#   lldb -p <pid>
-#   (lldb) b xy_move_to_absolute  # set breakpoint
-#   (lldb) c  # continue
-
-# Step 3: Send RPC to trigger breakpoint
-result = rpc_call(child, "home_xy", {"speed": 5000, "accel": 10000})
-result = rpc_call(child, "move_to_absolute", {"x": 1000, "y": 2000, "speed": 5000, "accel": 10000})
+# RPC while running
+result = dbg.rpc("ping")
 print(result)
 
-# Clean up
-child.terminate()
+# Set breakpoint and debug
+dbg.breakpoint("loop")
+print(dbg.backtrace())
+print(dbg.lldb("frame variable"))  # Raw lldb command
+dbg.step_over()
+dbg.cont()
+
+dbg.cleanup()
 ```
 
-## Workflow: lldb in Same Session
+## DebugSession API
 
-You can also spawn lldb directly and interact with both lldb and the firmware:
+### Lifecycle
+- `DebugSession(binary_path, attach_lldb=True)` - Start firmware, optionally attach lldb
+- `dbg.attach()` - Manually attach lldb (if attach_lldb=False)
+- `dbg.cleanup()` - Kill both processes
+
+### Debugging
+- `dbg.breakpoint(name)` - Set breakpoint by function name
+- `dbg.cont()` - Continue execution
+- `dbg.step_over()` - Step over (next line)
+- `dbg.step_into()` - Step into function
+- `dbg.step_out()` - Step out of function
+- `dbg.backtrace()` - Get call stack
+- `dbg.print_var(expr)` - Print variable/expression
+- `dbg.frame_info()` - Current frame info
+- `dbg.list_source()` - Show source around current line
+- `dbg.lldb(cmd)` - Run any raw lldb command
+
+### RPC
+- `dbg.rpc(method, params)` - Send RPC, wait for result
+- `dbg.send_rpc_no_wait(method, params)` - Send RPC without waiting
+- `dbg.read_responses(timeout)` - Read pending responses
+
+## Low-level Utilities
 
 ```python
-# Spawn firmware first
-fw = spawn_firmware(str(XY_BINARY))
-pid = get_pid(fw)
+# Framing
+frame_with_crc(payload)  # Frame JSON string
+parse_frames(data)       # Parse framed bytes
 
-# Spawn lldb attached to it
-lldb = pexpect.spawn(f'lldb -p {pid}')
-lldb.expect('\\(lldb\\)')
-
-# Set breakpoint
-lldb.sendline('b handle_rpc_message')
-lldb.expect('\\(lldb\\)')
-print(lldb.before.decode())
-
-# Continue execution
-lldb.sendline('c')
-lldb.expect('\\(lldb\\)', timeout=1)  # may timeout if process is running
-
-# Now send RPC - this will hit the breakpoint
-send_rpc(fw, "ping")
-
-# lldb should now be at breakpoint
-lldb.expect('\\(lldb\\)', timeout=5)
-print(lldb.before.decode())
-
-# Examine state
-lldb.sendline('bt')
-lldb.expect('\\(lldb\\)')
-print(lldb.before.decode())
+# RPC helpers
+spawn_firmware(path)     # Spawn binary
+send_rpc(child, method, params, msg_id)
+read_rpc_responses(child, timeout)
+rpc_call(child, method, params, msg_id, timeout)
+get_pid(child)           # Get PID for lldb attach
 ```
 
-## Building Native Firmware
+## Binary Paths
 
-Before debugging, build the native firmware:
+Pre-defined paths available:
+- `PUMP_BINARY`
+- `PIPETTE_BINARY`
+- `XY_BINARY`
+- `GRIPPER_BINARY`
+
+## Building Native Firmware
 
 ```bash
 pio run -e native -d firmware/xy-gantry
