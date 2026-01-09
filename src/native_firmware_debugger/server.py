@@ -219,6 +219,183 @@ def get_pid(child) -> int:
 
 
 # =============================================================================
+# DebugSession - High-level debugging API
+# =============================================================================
+
+import re
+
+def _strip_ansi(text: str) -> str:
+    """Remove ANSI escape codes from text."""
+    return re.sub(r'\x1b\[[0-9;]*[a-zA-Z]|\x1b\][^\x07]*\x07|\r', '', text)
+
+
+def _truncate(text: str, max_chars: int = 4000) -> str:
+    """Truncate text to max_chars, keeping end if truncated."""
+    if len(text) <= max_chars:
+        return text
+    return f"...[truncated {len(text) - max_chars} chars]...\n" + text[-max_chars:]
+
+
+class DebugSession:
+    """High-level API for debugging firmware with lldb and RPC.
+
+    Usage:
+        dbg = DebugSession(XY_BINARY)
+        dbg.breakpoint("process_json_rpc")
+        dbg.cont()
+        result = dbg.rpc("ping")  # Sends RPC, waits if breakpoint hit
+        print(dbg.backtrace())
+        dbg.lldb("p some_variable")  # Raw lldb command
+        dbg.cleanup()
+    """
+
+    def __init__(self, binary_path, attach_lldb: bool = True):
+        """Start firmware and optionally attach lldb.
+
+        Args:
+            binary_path: Path to native firmware binary
+            attach_lldb: If True, attach lldb immediately
+        """
+        self.binary_path = str(binary_path)
+        self.fw = spawn_firmware(self.binary_path)
+        self.pid = self.fw.pid
+        self._lldb = None
+        self._msg_id = 1
+
+        if attach_lldb:
+            self.attach()
+
+    def attach(self, timeout: float = 15.0) -> str:
+        """Attach lldb to the firmware process."""
+        self._lldb = pexpect.spawn(f'lldb -p {self.pid}', encoding='utf-8')
+        self._lldb.expect(r'\(lldb\)', timeout=timeout)
+        return _strip_ansi(self._lldb.before or "")
+
+    def lldb(self, cmd: str, timeout: float = 5.0) -> str:
+        """Run a raw lldb command and return output.
+
+        Args:
+            cmd: lldb command to run
+            timeout: How long to wait for response
+
+        Returns:
+            Cleaned output (ANSI stripped, truncated if huge)
+        """
+        if self._lldb is None:
+            raise RuntimeError("lldb not attached. Call attach() first.")
+
+        self._lldb.sendline(cmd)
+        try:
+            self._lldb.expect(r'\(lldb\)', timeout=timeout)
+        except pexpect.TIMEOUT:
+            pass
+
+        output = self._lldb.before or ""
+        return _truncate(_strip_ansi(output))
+
+    def breakpoint(self, name: str) -> str:
+        """Set a breakpoint by function name.
+
+        Args:
+            name: Function name (e.g., 'process_json_rpc', 'main')
+
+        Returns:
+            lldb output showing breakpoint status
+        """
+        return self.lldb(f'b {name}')
+
+    def cont(self, timeout: float = 2.0) -> str:
+        """Continue execution (non-blocking by default)."""
+        return self.lldb('c', timeout=timeout)
+
+    def backtrace(self, limit: int = 20) -> str:
+        """Get backtrace of current thread."""
+        return self.lldb(f'bt {limit}')
+
+    def print_var(self, expr: str) -> str:
+        """Print a variable or expression."""
+        return self.lldb(f'p {expr}')
+
+    def frame_info(self) -> str:
+        """Get current frame info."""
+        return self.lldb('frame info')
+
+    def list_source(self, lines: int = 10) -> str:
+        """List source code around current location."""
+        return self.lldb(f'list -c {lines}')
+
+    def step_over(self) -> str:
+        """Step over (next line)."""
+        return self.lldb('n')
+
+    def step_into(self) -> str:
+        """Step into function."""
+        return self.lldb('s')
+
+    def step_out(self) -> str:
+        """Step out of current function."""
+        return self.lldb('finish')
+
+    def rpc(self, method: str, params: Optional[Dict[str, Any]] = None,
+            timeout: float = 2.0) -> Optional[Dict[str, Any]]:
+        """Send RPC to firmware and get result.
+
+        If lldb is attached and a breakpoint is hit, you'll need to
+        call cont() or step commands before the RPC completes.
+
+        Args:
+            method: RPC method name
+            params: Optional parameters dict
+            timeout: How long to wait for response
+
+        Returns:
+            Result dict or None if timeout
+        """
+        msg_id = self._msg_id
+        self._msg_id += 1
+        return rpc_call(self.fw, method, params, msg_id, timeout)
+
+    def send_rpc_no_wait(self, method: str, params: Optional[Dict[str, Any]] = None) -> int:
+        """Send RPC without waiting for response. Returns msg_id."""
+        msg_id = self._msg_id
+        self._msg_id += 1
+        send_rpc(self.fw, method, params, msg_id)
+        return msg_id
+
+    def read_responses(self, timeout: float = 2.0) -> List[Dict[str, Any]]:
+        """Read any pending RPC responses."""
+        return read_rpc_responses(self.fw, timeout)
+
+    def cleanup(self):
+        """Kill firmware and lldb processes."""
+        if self._lldb is not None:
+            try:
+                self._lldb.sendline('quit')
+                self._lldb.expect(pexpect.EOF, timeout=2)
+            except:
+                pass
+            try:
+                self._lldb.terminate(force=True)
+            except:
+                pass
+            self._lldb = None
+
+        if self.fw is not None:
+            try:
+                self.fw.kill()
+                self.fw.wait()
+            except:
+                pass
+            self.fw = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.cleanup()
+
+
+# =============================================================================
 # Firmware Binary Paths
 # =============================================================================
 
@@ -286,6 +463,18 @@ def pexpect_tool(code: str, timeout: Optional[int] = None) -> str:
 
     Returns:
         The result of code execution
+
+    DebugSession - High-level API (recommended):
+        dbg = DebugSession(XY_BINARY)
+        dbg.breakpoint("process_json_rpc")  # Set breakpoint
+        dbg.cont()                          # Continue execution
+        dbg.send_rpc_no_wait("ping")        # Send RPC (won't complete until breakpoint handled)
+        print(dbg.backtrace())              # Get backtrace when stopped
+        print(dbg.lldb("p msg"))            # Raw lldb command
+        dbg.step_over()                     # Step to next line
+        dbg.cont()                          # Continue to let RPC complete
+        print(dbg.read_responses())         # Get RPC response
+        dbg.cleanup()                       # Kill processes
     """
     if not code:
         return "No code provided"
@@ -325,6 +514,7 @@ def pexpect_tool(code: str, timeout: Optional[int] = None) -> str:
     local_vars["rpc_call"] = rpc_call
     local_vars["spawn_firmware"] = spawn_firmware
     local_vars["get_pid"] = get_pid
+    local_vars["DebugSession"] = DebugSession
 
     # Add binary paths
     for name, path in _get_binary_paths().items():
