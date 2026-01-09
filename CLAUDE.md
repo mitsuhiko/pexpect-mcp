@@ -107,6 +107,16 @@ rpc_call(child, method, params, msg_id, timeout)
 get_pid(child)           # Get PID for lldb attach
 ```
 
+## Firmware Utilities
+
+```python
+# Rebuild native binary
+build_firmware("xy")  # or "pump", "pipette", "gripper"
+
+# Get source path for reading/navigating firmware code
+firmware_src_path("xy")  # -> Path to firmware/xy-gantry/src
+```
+
 ## Binary Paths
 
 Pre-defined paths available:
@@ -124,25 +134,4 @@ pio run -e native -d firmware/pipette
 pio run -e native -d firmware/gripper
 ```
 
-## RPC Methods by Device
-
-### All devices
-- `ping` -> `"pong"`
-- `get_type` -> device type string
-
-### XY Gantry
-- `home_xy {speed, accel}` - Home both axes
-- `move_to_absolute {x, y, speed, accel}` - Move to position
-- `get_position` - Get current position
-- `stop_all` - Emergency stop
-
-### Pipette
-- `move_z_absolute {position, speed, accel}` - Move Z axis
-- `move_plunger_absolute {position, speed, accel}` - Move plunger
-- `get_position` - Get Z and plunger positions
-
-### Gripper
-- `move_z_to {position, speed, accel}` - Move both Z motors
-- `open_gripper` - Open gripper servo
-- `close_gripper {percentage}` - Close gripper
-- `get_position` - Get Z positions and gripper state
+To discover available RPC methods, read the firmware source code at `firmware_src_path(device)`.

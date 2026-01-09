@@ -442,6 +442,72 @@ def _get_binary_paths() -> Dict[str, Path]:
     }
 
 
+# Device name mapping
+DEVICE_DIRS = {
+    "pump": "pump",
+    "pipette": "pipette",
+    "xy": "xy-gantry",
+    "gripper": "gripper",
+}
+
+
+def firmware_src_path(device: str) -> Optional[Path]:
+    """Get path to firmware source directory.
+
+    Args:
+        device: One of 'pump', 'pipette', 'xy', 'gripper'
+
+    Returns:
+        Path to firmware/device/src or None if not found
+    """
+    root = _find_project_root()
+    if root is None:
+        return None
+    dir_name = DEVICE_DIRS.get(device, device)
+    return root / "firmware" / dir_name / "src"
+
+
+def build_firmware(device: str, verbose: bool = False) -> str:
+    """Rebuild native firmware binary.
+
+    Args:
+        device: One of 'pump', 'pipette', 'xy', 'gripper'
+        verbose: If True, show full build output
+
+    Returns:
+        Build result message
+    """
+    root = _find_project_root()
+    if root is None:
+        return "Error: Could not find project root"
+
+    dir_name = DEVICE_DIRS.get(device, device)
+    firmware_dir = root / "firmware" / dir_name
+
+    if not firmware_dir.exists():
+        return f"Error: Firmware directory not found: {firmware_dir}"
+
+    import subprocess as sp
+    try:
+        result = sp.run(
+            ["pio", "run", "-e", "native"],
+            cwd=firmware_dir,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if result.returncode == 0:
+            if verbose:
+                return f"Build successful:\n{result.stdout}"
+            return f"Build successful: {firmware_dir}"
+        else:
+            return f"Build failed:\n{result.stderr}\n{result.stdout}"
+    except sp.TimeoutExpired:
+        return "Build timed out after 120s"
+    except FileNotFoundError:
+        return "Error: 'pio' command not found. Install PlatformIO."
+
+
 # =============================================================================
 # MCP Tool
 # =============================================================================
@@ -459,6 +525,8 @@ def pexpect_tool(code: str, timeout: Optional[int] = None) -> str:
     - rpc_call(child, method, params, msg_id, timeout): Send RPC and get result
     - spawn_firmware(path): Spawn a firmware binary for RPC
     - get_pid(child): Get PID for lldb attach
+    - build_firmware(device): Rebuild native binary ('pump', 'pipette', 'xy', 'gripper')
+    - firmware_src_path(device): Get source directory path for device
 
     Binary paths (if project found):
     - PUMP_BINARY, PIPETTE_BINARY, XY_BINARY, GRIPPER_BINARY
@@ -533,6 +601,10 @@ def pexpect_tool(code: str, timeout: Optional[int] = None) -> str:
     local_vars["spawn_firmware"] = spawn_firmware
     local_vars["get_pid"] = get_pid
     local_vars["DebugSession"] = DebugSession
+
+    # Add firmware utilities
+    local_vars["build_firmware"] = build_firmware
+    local_vars["firmware_src_path"] = firmware_src_path
 
     # Add binary paths
     for name, path in _get_binary_paths().items():
