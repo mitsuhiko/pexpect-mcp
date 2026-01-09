@@ -268,8 +268,22 @@ class DebugSession:
     def attach(self, timeout: float = 15.0) -> str:
         """Attach lldb to the firmware process."""
         self._lldb = pexpect.spawn(f'lldb -p {self.pid}', encoding='utf-8')
+        # Wait for initial prompt
         self._lldb.expect(r'\(lldb\)', timeout=timeout)
-        return _strip_ansi(self._lldb.before or "")
+        # Drain any additional output (symbol loading can produce multiple prompts)
+        self._drain_buffer()
+        return "attached"
+
+    def _drain_buffer(self, timeout: float = 0.5):
+        """Drain any pending output from lldb."""
+        while True:
+            try:
+                self._lldb.expect(r'\(lldb\)', timeout=timeout)
+            except pexpect.TIMEOUT:
+                break
+        # Clear buffers
+        self._lldb.buffer = ""
+        self._lldb.before = ""
 
     def lldb(self, cmd: str, timeout: float = 5.0) -> str:
         """Run a raw lldb command and return output.
@@ -283,6 +297,10 @@ class DebugSession:
         """
         if self._lldb is None:
             raise RuntimeError("lldb not attached. Call attach() first.")
+
+        # Clear any stale buffer before sending
+        self._lldb.buffer = ""
+        self._lldb.before = ""
 
         self._lldb.sendline(cmd)
         try:
