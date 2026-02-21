@@ -3,6 +3,10 @@
 An [MCP](https://modelcontextprotocol.io/) (Model Context Protocol) server that
 provides remote pexpect session control for debugging and process interaction.
 
+<a href="https://glama.ai/mcp/servers/@mitsuhiko/pexpect-mcp">
+  <img width="380" height="200" src="https://glama.ai/mcp/servers/@mitsuhiko/pexpect-mcp/badge" alt="Pexpect Server MCP server" />
+</a>
+
 ## Overview
 
 This MCP server enables AI assistants to execute Python code with pexpect
