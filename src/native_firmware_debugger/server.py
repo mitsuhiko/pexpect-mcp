@@ -1,7 +1,12 @@
+import atexit
 import json
 import os
+import re
+import select
 import signal
+import subprocess
 import sys
+import time
 import traceback
 import zlib
 from io import StringIO
@@ -21,6 +26,22 @@ DEFAULT_PEXPECT_TIMEOUT = TIMEOUT - 2
 
 pexpect_session: Optional[pexpect.spawn] = None
 session_globals: Dict[str, Any] = {}
+_tracked_processes: List[subprocess.Popen] = []
+
+
+def _cleanup_all() -> None:
+    """Kill all tracked firmware subprocesses."""
+    for proc in _tracked_processes:
+        try:
+            proc.kill()
+            proc.wait(timeout=2)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    _tracked_processes.clear()
+
+
+atexit.register(_cleanup_all)
+signal.signal(signal.SIGTERM, lambda *_: (_cleanup_all(), sys.exit(0)))
 
 
 class TimeoutError(Exception):
@@ -109,11 +130,6 @@ def parse_frames(data: bytes) -> List[Dict[str, Any]]:
 # High-level RPC Helpers (subprocess-based for firmware)
 # =============================================================================
 
-import subprocess
-import select
-import time
-
-
 def send_rpc(child: subprocess.Popen, method: str, params: Optional[Dict[str, Any]] = None, msg_id: int = 1) -> None:
     """Send a framed JSON-RPC request to a firmware subprocess.
 
@@ -191,23 +207,15 @@ def rpc_call(child: subprocess.Popen, method: str, params: Optional[Dict[str, An
 
 
 def spawn_firmware(binary_path: str) -> subprocess.Popen:
-    """Spawn a native firmware binary for RPC communication.
-
-    Uses subprocess.Popen with pipes (not pty) since firmware
-    expects raw stdin/stdout, not terminal I/O.
-
-    Args:
-        binary_path: Path to the native firmware binary
-
-    Returns:
-        subprocess.Popen object ready for RPC
-    """
-    return subprocess.Popen(
+    """Spawn a native firmware binary for RPC communication."""
+    proc = subprocess.Popen(
         [binary_path],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
+    _tracked_processes.append(proc)
+    return proc
 
 
 def get_pid(child) -> int:
@@ -221,8 +229,6 @@ def get_pid(child) -> int:
 # =============================================================================
 # DebugSession - High-level debugging API
 # =============================================================================
-
-import re
 
 def _strip_ansi(text: str) -> str:
     """Remove ANSI escape codes from text."""
@@ -402,7 +408,11 @@ class DebugSession:
             try:
                 self.fw.kill()
                 self.fw.wait()
-            except:
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            try:
+                _tracked_processes.remove(self.fw)
+            except ValueError:
                 pass
             self.fw = None
 
@@ -487,9 +497,8 @@ def build_firmware(device: str, verbose: bool = False) -> str:
     if not firmware_dir.exists():
         return f"Error: Firmware directory not found: {firmware_dir}"
 
-    import subprocess as sp
     try:
-        result = sp.run(
+        result = subprocess.run(
             ["pio", "run", "-e", "native"],
             cwd=firmware_dir,
             capture_output=True,
@@ -502,7 +511,7 @@ def build_firmware(device: str, verbose: bool = False) -> str:
             return f"Build successful: {firmware_dir}"
         else:
             return f"Build failed:\n{result.stderr}\n{result.stdout}"
-    except sp.TimeoutExpired:
+    except subprocess.TimeoutExpired:
         return "Build timed out after 120s"
     except FileNotFoundError:
         return "Error: 'pio' command not found. Install PlatformIO."
